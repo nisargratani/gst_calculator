@@ -2,11 +2,22 @@ library gst_calculator;
 
 /// Result model for GST calculation
 class GstResult {
+  /// Original amount before GST
   final double baseAmount;
+
+  /// GST percentage used
   final double gstRate;
+
+  /// Central GST
   final double cgst;
+
+  /// State GST
   final double sgst;
+
+  /// Integrated GST
   final double igst;
+
+  /// Final total amount
   final double total;
 
   GstResult({
@@ -19,14 +30,23 @@ class GstResult {
   });
 }
 
+/// Utility class for GST calculations
 class GstCalculator {
-  /// Calculate GST exclusive (Add GST)
+  /// Add GST to a base amount (GST Exclusive)
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = GstCalculator.addGST(
+  ///   amount: 1000,
+  ///   gstRate: 18,
+  /// );
+  /// ```
   static GstResult addGST({
     required double amount,
     required double gstRate,
     bool isInterState = false,
   }) {
-    double gstAmount = amount * gstRate / 100;
+    final gstAmount = amount * gstRate / 100;
 
     if (isInterState) {
       return GstResult(
@@ -37,28 +57,36 @@ class GstCalculator {
         igst: gstAmount,
         total: amount + gstAmount,
       );
-    } else {
-      double halfGST = gstAmount / 2;
-
-      return GstResult(
-        baseAmount: amount,
-        gstRate: gstRate,
-        cgst: halfGST,
-        sgst: halfGST,
-        igst: 0,
-        total: amount + gstAmount,
-      );
     }
+
+    final half = gstAmount / 2;
+
+    return GstResult(
+      baseAmount: amount,
+      gstRate: gstRate,
+      cgst: half,
+      sgst: half,
+      igst: 0,
+      total: amount + gstAmount,
+    );
   }
 
-  /// Calculate GST inclusive (Remove GST)
+  /// Remove GST from total amount (GST Inclusive)
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = GstCalculator.removeGST(
+  ///   amount: 1180,
+  ///   gstRate: 18,
+  /// );
+  /// ```
   static GstResult removeGST({
     required double amount,
     required double gstRate,
     bool isInterState = false,
   }) {
-    double baseAmount = amount / (1 + gstRate / 100);
-    double gstAmount = amount - baseAmount;
+    final baseAmount = amount / (1 + gstRate / 100);
+    final gstAmount = amount - baseAmount;
 
     if (isInterState) {
       return GstResult(
@@ -69,17 +97,17 @@ class GstCalculator {
         igst: gstAmount,
         total: amount,
       );
-    } else {
-      double halfGST = gstAmount / 2;
-
-      return GstResult(
-        baseAmount: baseAmount,
-        gstRate: gstRate,
-        cgst: halfGST,
-        sgst: halfGST,
-        igst: 0,
-        total: amount,
-      );
     }
+
+    final half = gstAmount / 2;
+
+    return GstResult(
+      baseAmount: baseAmount,
+      gstRate: gstRate,
+      cgst: half,
+      sgst: half,
+      igst: 0,
+      total: amount,
+    );
   }
 }
