@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: dart analyze --fatal-infos
+      - run: dart test
+      - run: dart test -p chrome
+      - run: dart pub publish --dry-run
+
+  # Verifies the declared minimum SDK. Dev dependencies need a newer SDK,
+  # so they are stripped before resolving.
+  min-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 2.17.0
+      - run: sed -i '/^dev_dependencies:/,$d' pubspec.yaml
+      - run: dart pub get
+      - run: dart analyze lib example
+      - run: dart run example/main.dart
