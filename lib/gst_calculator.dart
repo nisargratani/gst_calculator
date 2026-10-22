@@ -15,7 +15,8 @@ library gst_calculator;
 /// Money values are unrounded unless the calculation was made with
 /// `fractionDigits`, in which case they are rounded to that many decimal
 /// places and always satisfy `baseAmount + gstAmount == total` in minor units
-/// (for example paise).
+/// (for example paise). Compare them in minor units, such as
+/// `(r.total * 100).round()`, not with `==` on the doubles.
 class GstResult {
   /// Amount before GST (the taxable value).
   final double baseAmount;
@@ -91,7 +92,9 @@ class GstCalculator {
   /// When it is set, [amount] is first rounded to that many decimal places,
   /// then CGST and SGST (each at half the rate) or IGST are rounded
   /// individually, and the total is their exact sum. Use `2` for rupees and
-  /// paise. Rounding is half away from zero.
+  /// paise. Rounding is exact and half away from zero, and applies to the
+  /// shortest decimal form of [amount] (what `toString` prints), so `1.005`
+  /// rounds to `1.01`.
   ///
   /// ```dart
   /// final result = GstCalculator.addGST(amount: 1000, gstRate: 18);
@@ -103,7 +106,8 @@ class GstCalculator {
   /// negative tax values.
   ///
   /// Throws an [ArgumentError] if [amount] is not finite, if [gstRate] is
-  /// negative or not finite, or if [fractionDigits] is outside
+  /// negative or not finite, if the total including GST is too large to be
+  /// represented as a `double`, or if [fractionDigits] is outside
   /// `0..`[maxFractionDigits] or too large for [amount] to be rounded
   /// exactly.
   static GstResult addGST({
@@ -115,51 +119,65 @@ class GstCalculator {
     _checkArguments(amount, gstRate, fractionDigits);
 
     if (fractionDigits != null) {
-      final scale = _scaleFor(fractionDigits);
-      final baseMinor = _toMinorUnits(amount, scale);
-      final base = baseMinor / scale;
-      final int gstMinor;
-      final int halfMinor;
+      final baseMinor = _Decimal.parse(amount).toMinorUnits(fractionDigits);
+      final rate = _Decimal.parse(gstRate);
+      final BigInt gstMinor;
+      final BigInt halfMinor;
       if (isInterState) {
-        gstMinor = _toMinorUnits(base * gstRate / 100, scale);
-        halfMinor = 0;
+        gstMinor = _divRound(
+            baseMinor * rate.numerator, BigInt.from(100) * rate.denominator);
+        halfMinor = BigInt.zero;
       } else {
-        halfMinor = _toMinorUnits(base * gstRate / 200, scale);
-        gstMinor = halfMinor * 2;
+        halfMinor = _divRound(
+            baseMinor * rate.numerator, BigInt.from(200) * rate.denominator);
+        gstMinor = halfMinor * BigInt.two;
       }
       return _fromMinorUnits(
+        amount: amount,
         baseMinor: baseMinor,
         gstMinor: gstMinor,
         halfMinor: halfMinor,
         totalMinor: baseMinor + gstMinor,
         gstRate: gstRate,
         isInterState: isInterState,
-        scale: scale,
+        fractionDigits: fractionDigits,
       );
     }
 
-    final gstAmount = amount * gstRate / 100;
+    var gstAmount = amount * gstRate / 100;
+    if (!gstAmount.isFinite) {
+      // Only the intermediate amount * gstRate overflowed.
+      gstAmount = amount * (gstRate / 100);
+    }
+    final total = amount + gstAmount;
+    if (!gstAmount.isFinite || !total.isFinite) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Too large: the total including GST is not a finite double',
+      );
+    }
 
     if (isInterState) {
       return GstResult(
-        baseAmount: amount,
-        gstRate: gstRate,
+        baseAmount: _noNegativeZero(amount),
+        gstRate: _noNegativeZero(gstRate),
         cgst: 0,
         sgst: 0,
-        igst: gstAmount,
-        total: amount + gstAmount,
+        igst: _noNegativeZero(gstAmount),
+        total: _noNegativeZero(total),
       );
     }
 
     final half = gstAmount / 2;
 
     return GstResult(
-      baseAmount: amount,
-      gstRate: gstRate,
-      cgst: half,
-      sgst: half,
+      baseAmount: _noNegativeZero(amount),
+      gstRate: _noNegativeZero(gstRate),
+      cgst: _noNegativeZero(half),
+      sgst: _noNegativeZero(half),
       igst: 0,
-      total: amount + gstAmount,
+      total: _noNegativeZero(total),
     );
   }
 
@@ -167,13 +185,16 @@ class GstCalculator {
   ///
   /// [gstRate] is a percentage (`18` means 18%). Set [isInterState] to `true`
   /// to report the tax as IGST instead of CGST + SGST. The returned
-  /// [GstResult.total] is always [amount].
+  /// [GstResult.total] is [amount], rounded to [fractionDigits] when that is
+  /// set.
   ///
   /// When [fractionDigits] is `null` (the default) the result is unrounded.
   /// When it is set, [amount] is first rounded to that many decimal places,
   /// then CGST and SGST (each half of the tax) or IGST are rounded
   /// individually, and the base amount is the total minus the rounded tax.
-  /// Use `2` for rupees and paise. Rounding is half away from zero.
+  /// Use `2` for rupees and paise. Rounding is exact and half away from zero,
+  /// and applies to the shortest decimal form of [amount] (what `toString`
+  /// prints).
   ///
   /// ```dart
   /// final result = GstCalculator.removeGST(amount: 1180, gstRate: 18);
@@ -197,27 +218,29 @@ class GstCalculator {
     _checkArguments(amount, gstRate, fractionDigits);
 
     if (fractionDigits != null) {
-      final scale = _scaleFor(fractionDigits);
-      final totalMinor = _toMinorUnits(amount, scale);
-      final total = totalMinor / scale;
-      final rawGst = total - total / (1 + gstRate / 100);
-      final int gstMinor;
-      final int halfMinor;
+      final totalMinor = _Decimal.parse(amount).toMinorUnits(fractionDigits);
+      final rate = _Decimal.parse(gstRate);
+      // tax = total * r / (100 + r), with r = numerator / denominator.
+      final divisor = BigInt.from(100) * rate.denominator + rate.numerator;
+      final BigInt gstMinor;
+      final BigInt halfMinor;
       if (isInterState) {
-        gstMinor = _toMinorUnits(rawGst, scale);
-        halfMinor = 0;
+        gstMinor = _divRound(totalMinor * rate.numerator, divisor);
+        halfMinor = BigInt.zero;
       } else {
-        halfMinor = _toMinorUnits(rawGst / 2, scale);
-        gstMinor = halfMinor * 2;
+        halfMinor =
+            _divRound(totalMinor * rate.numerator, divisor * BigInt.two);
+        gstMinor = halfMinor * BigInt.two;
       }
       return _fromMinorUnits(
+        amount: amount,
         baseMinor: totalMinor - gstMinor,
         gstMinor: gstMinor,
         halfMinor: halfMinor,
         totalMinor: totalMinor,
         gstRate: gstRate,
         isInterState: isInterState,
-        scale: scale,
+        fractionDigits: fractionDigits,
       );
     }
 
@@ -226,24 +249,24 @@ class GstCalculator {
 
     if (isInterState) {
       return GstResult(
-        baseAmount: baseAmount,
-        gstRate: gstRate,
+        baseAmount: _noNegativeZero(baseAmount),
+        gstRate: _noNegativeZero(gstRate),
         cgst: 0,
         sgst: 0,
-        igst: gstAmount,
-        total: amount,
+        igst: _noNegativeZero(gstAmount),
+        total: _noNegativeZero(amount),
       );
     }
 
     final half = gstAmount / 2;
 
     return GstResult(
-      baseAmount: baseAmount,
-      gstRate: gstRate,
-      cgst: half,
-      sgst: half,
+      baseAmount: _noNegativeZero(baseAmount),
+      gstRate: _noNegativeZero(gstRate),
+      cgst: _noNegativeZero(half),
+      sgst: _noNegativeZero(half),
       igst: 0,
-      total: amount,
+      total: _noNegativeZero(amount),
     );
   }
 
@@ -291,30 +314,89 @@ class GstCalculator {
     return scale;
   }
 
-  /// Rounds [value] to the nearest multiple of `1 / scale`, half away from
-  /// zero, returned as an integer count of minor units.
-  static int _toMinorUnits(double value, int scale) {
-    // Trimming to 15 significant digits removes binary noise such as
-    // 1.005 * 100 == 100.49999999999999 before rounding.
-    return double.parse((value * scale).toStringAsPrecision(15)).round();
+  static double _noNegativeZero(double v) => v == 0 ? 0.0 : v;
+
+  /// Divides [n] by [d] (which must be positive), rounding half away from
+  /// zero.
+  static BigInt _divRound(BigInt n, BigInt d) {
+    final q = (n.abs() * BigInt.two + d) ~/ (d * BigInt.two);
+    return n.isNegative ? -q : q;
   }
 
   static GstResult _fromMinorUnits({
-    required int baseMinor,
-    required int gstMinor,
-    required int halfMinor,
-    required int totalMinor,
+    required double amount,
+    required BigInt baseMinor,
+    required BigInt gstMinor,
+    required BigInt halfMinor,
+    required BigInt totalMinor,
     required double gstRate,
     required bool isInterState,
-    required int scale,
+    required int fractionDigits,
   }) {
+    // The size check in _checkArguments uses doubles, so it can be off by a
+    // unit or two right at the limit. Never return an inexact result.
+    final maxSafe = BigInt.from(_maxSafeInteger);
+    for (final v in [baseMinor, totalMinor]) {
+      if (v.abs() > maxSafe) {
+        throw ArgumentError.value(
+          amount,
+          'amount',
+          'Too large to round exactly to $fractionDigits fraction digits',
+        );
+      }
+    }
+    final scale = _scaleFor(fractionDigits);
+    double money(BigInt minor) => _noNegativeZero(minor.toInt() / scale);
     return GstResult(
-      baseAmount: baseMinor / scale,
-      gstRate: gstRate,
-      cgst: isInterState ? 0 : halfMinor / scale,
-      sgst: isInterState ? 0 : halfMinor / scale,
-      igst: isInterState ? gstMinor / scale : 0,
-      total: totalMinor / scale,
+      baseAmount: money(baseMinor),
+      gstRate: _noNegativeZero(gstRate),
+      cgst: isInterState ? 0 : money(halfMinor),
+      sgst: isInterState ? 0 : money(halfMinor),
+      igst: isInterState ? money(gstMinor) : 0,
+      total: money(totalMinor),
     );
+  }
+}
+
+/// A finite double as the exact decimal `digits * 10^exponent` of its
+/// shortest representation (what `toString` prints, so `1.005` is
+/// `1005 * 10^-3`, not the binary value just below it).
+class _Decimal {
+  final BigInt digits;
+  final int exponent;
+
+  const _Decimal(this.digits, this.exponent);
+
+  factory _Decimal.parse(double value) {
+    // Handles "-12.5", "1000" (web), "1e-7", "1.2e+21" and "-0.0".
+    var text = value.toString();
+    var exponent = 0;
+    final e = text.indexOf(RegExp('[eE]'));
+    if (e >= 0) {
+      exponent = int.parse(text.substring(e + 1));
+      text = text.substring(0, e);
+    }
+    final point = text.indexOf('.');
+    if (point >= 0) {
+      exponent -= text.length - point - 1;
+      text = text.substring(0, point) + text.substring(point + 1);
+    }
+    return _Decimal(BigInt.parse(text), exponent);
+  }
+
+  /// The value as an exact fraction `numerator / denominator`.
+  BigInt get numerator =>
+      exponent >= 0 ? digits * BigInt.from(10).pow(exponent) : digits;
+
+  /// See [numerator]. Always positive.
+  BigInt get denominator =>
+      exponent >= 0 ? BigInt.one : BigInt.from(10).pow(-exponent);
+
+  /// The value rounded half away from zero to [fractionDigits] decimal
+  /// places, as an integer count of minor units.
+  BigInt toMinorUnits(int fractionDigits) {
+    final shift = exponent + fractionDigits;
+    if (shift >= 0) return digits * BigInt.from(10).pow(shift);
+    return GstCalculator._divRound(digits, BigInt.from(10).pow(-shift));
   }
 }

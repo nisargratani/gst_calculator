@@ -22,7 +22,7 @@ or add it to `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  gst_calculator: ^0.0.2
+  gst_calculator: ^0.0.3
 ```
 
 ## Usage
@@ -49,7 +49,7 @@ final result = GstCalculator.removeGST(amount: 1180, gstRate: 18);
 
 print(result.baseAmount); // 1000.0
 print(result.cgst);       // 90.0
-print(result.total);      // 1180.0 (always the amount you passed in)
+print(result.total);      // 1180.0 (the amount you passed in)
 ```
 
 ### Inter-state supply (IGST)
@@ -85,14 +85,20 @@ print(result.total); // 104.99
 
 With `fractionDigits`:
 
-- The input amount is rounded first.
+- The input amount is rounded first, and `removeGST` returns that rounded
+  amount as `total`: `removeGST(amount: 100.005, gstRate: 18,
+  fractionDigits: 2).total` is `100.01`.
 - CGST and SGST are each rounded separately, so they are always equal. IGST is
   rounded once.
 - `addGST` keeps the base amount and adds the rounded tax to get the total.
   `removeGST` keeps the total and subtracts the rounded tax to get the base.
-- `baseAmount + gstAmount == total` holds exactly at the chosen precision.
-- Rounding is half away from zero, and is not thrown off by binary
-  representation (`1.005` rounds to `1.01`).
+- `baseAmount + gstAmount == total` holds exactly in minor units, for example
+  `(r.baseAmount * 100).round() + (r.gstAmount * 100).round() ==
+  (r.total * 100).round()`. Compare in paise, not with `==` on doubles,
+  because adding two doubles is not exact.
+- Rounding is exact and half away from zero. It applies to the amount as
+  written (its shortest decimal form), so `1.005` rounds to `1.01` even though
+  the nearest `double` is slightly below 1.005.
 
 `fractionDigits` must be between `0` and `GstCalculator.maxFractionDigits`
 (6). Use `0` to round to whole rupees. To display a value, format it yourself,
@@ -133,6 +139,7 @@ try {
 | `gstRate` is negative, `NaN` or infinite        | `ArgumentError` |
 | `fractionDigits` outside `0..6`                 | `RangeError`    |
 | Amount too large to round exactly (`fractionDigits` set; above ~₹6 × 10¹³ at 2 digits) | `ArgumentError` |
+| `addGST` total too large for a `double` (above ~1.8 × 10³⁰⁸) | `ArgumentError` |
 | Negative `amount` (credit notes, refunds)       | Allowed; tax values are negative |
 | `gstRate` of `0`                                | Allowed; no tax |
 
@@ -155,7 +162,26 @@ try {
 - All calculations are pure, synchronous functions with no shared state,
   so they are safe to call from any isolate or widget `build` method.
 
-## Upgrading from 0.0.1
+## Upgrading
+
+### From 0.0.2
+
+The version constraint `^0.0.2` does not allow `0.0.3`, so update it to
+`^0.0.3`. Unrounded results are unchanged, except that `-0.0` is now `0.0`.
+Rounded results (`fractionDigits` set) are now exact, so some change by one
+minor unit:
+
+- `removeGST` rounds exact half-paisa ties up, as documented. Before, some
+  ties rounded down (for example `12.39` at 18% gave CGST `0.94`, now `0.95`).
+- Very large amounts inside the accepted range are no longer rounded to 15
+  significant digits.
+- Amounts are rounded as written: the `double` just below `1.005`
+  (`1.0049999999999997`) now rounds to `1.00`. `1.005` still rounds to `1.01`.
+
+`addGST` without `fractionDigits` now throws an `ArgumentError` instead of
+returning `Infinity` when the total does not fit in a `double`.
+
+### From 0.0.1
 
 Existing code keeps working and returns the same values for valid input. Two
 things changed:
