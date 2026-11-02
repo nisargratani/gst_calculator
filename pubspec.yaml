@@ -1,6 +1,6 @@
 name: gst_calculator
 description: Indian GST calculator for Dart and Flutter. Add or remove GST, split CGST/SGST/IGST, with optional paise-accurate rounding.
-version: 0.0.3
+version: 0.0.4
 homepage: https://github.com/nisargratani/gst_calculator
 repository: https://github.com/nisargratani/gst_calculator
 issue_tracker: https://github.com/nisargratani/gst_calculator/issues

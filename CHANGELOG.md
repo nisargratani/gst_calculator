@@ -1,3 +1,37 @@
+## 0.0.4
+
+### Fixed
+
+- Unrounded results (no `fractionDigits`) no longer carry avoidable floating
+  point error. Each field is now the `double` nearest to the exact answer for
+  the amount and rate as written. `removeGST(amount: 112, gstRate: 12)` gives
+  a base of `100.0` and CGST of `6.0` (before: `99.99999999999999` and
+  `6.000000000000007`), and `0.1` at 18% gives a total of `0.118` (before:
+  `0.11800000000000001`). Before, about a third of `addGST` taxes on paise
+  amounts at the current slabs, and three quarters of `removeGST` results
+  whose exact answer is a short decimal, were not the nearest `double`.
+- With `fractionDigits`, when the amount fits but the tax makes the total too
+  large to round exactly, the `ArgumentError` now names `gstRate` instead of
+  `amount`. For example, `addGST(amount: 1, gstRate: 1e20, fractionDigits: 2)`
+  used to report that the amount `1.0` was too large.
+
+### Changed
+
+- Unrounded results are computed with exact integer arithmetic on the
+  shortest decimal form of the amount and rate (the same reading the
+  `fractionDigits` path uses) and converted to a `double` once, with correct
+  rounding, identically on the VM and the web. On the Dart VM (Apple M1 Pro)
+  an unrounded call now takes about 1.4 µs instead of 0.02 µs. A rounded call
+  takes about 1.6 µs instead of 2.4 µs.
+- The README and API docs describe unrounded results as the nearest
+  `double`, state the exact size limit for `fractionDigits`
+  (`|amount| × (1 + gstRate / 100) × 10^fractionDigits ≤ 2⁵³ − 1`; the
+  "~₹6 × 10¹³" figure was only the limit at 40%), and add upgrade notes.
+
+Rounded results (`fractionDigits` set) are unchanged. Unrounded results
+change only where 0.0.3 was not already the nearest `double`, and only by
+that floating point error, for example `6.000000000000007` becoming `6.0`.
+
 ## 0.0.3
 
 ### Fixed

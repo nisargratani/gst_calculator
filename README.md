@@ -22,7 +22,7 @@ or add it to `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  gst_calculator: ^0.0.3
+  gst_calculator: ^0.0.4
 ```
 
 ## Usage
@@ -67,9 +67,12 @@ print(result.cgst); // 0.0
 
 ### Rounding for invoices
 
-By default results are unrounded `double`s, so they can contain floating point
-noise (`0.1` at 18% gives a total of `0.11800000000000001`) or fractions of a
-paisa. Pass `fractionDigits` to get values ready for an invoice:
+By default results are not rounded to paise. Each value is the `double`
+nearest to the exact answer for the amount and rate as written, so `0.1` at
+18% gives a total of `0.118`, and removing 12% from `112` gives a base of
+`100.0` and CGST of `6.0`. These values can still include fractions of a
+paisa (`99.99` at 5% gives CGST `2.49975`), so for invoices pass
+`fractionDigits` to get values rounded to paise:
 
 ```dart
 final result = GstCalculator.addGST(
@@ -138,10 +141,22 @@ try {
 | `amount` is `NaN` or infinite                   | `ArgumentError` |
 | `gstRate` is negative, `NaN` or infinite        | `ArgumentError` |
 | `fractionDigits` outside `0..6`                 | `RangeError`    |
-| Amount too large to round exactly (`fractionDigits` set; above ~₹6 × 10¹³ at 2 digits) | `ArgumentError` |
+| `fractionDigits` set and `amount` alone too large to round exactly (see below) | `ArgumentError` naming `amount` |
+| `fractionDigits` set and the tax pushes the total over that limit (see below) | `ArgumentError` naming `gstRate` |
 | `addGST` total too large for a `double` (above ~1.8 × 10³⁰⁸) | `ArgumentError` |
 | Negative `amount` (credit notes, refunds)       | Allowed; tax values are negative |
 | `gstRate` of `0`                                | Allowed; no tax |
+
+With `fractionDigits` set, both methods require
+
+```text
+|amount| × (1 + gstRate / 100) × 10^fractionDigits ≤ 2⁵³ − 1  (9,007,199,254,740,991)
+```
+
+so that every value is exact in minor units on every platform, including the
+web. At 2 digits that allows amounts up to about ₹9 × 10¹³ at 0%,
+₹7.6 × 10¹³ at 18% and ₹6.4 × 10¹³ at 40%. Without `fractionDigits` there is
+no such limit.
 
 ## Notes and limitations
 
@@ -163,6 +178,20 @@ try {
   so they are safe to call from any isolate or widget `build` method.
 
 ## Upgrading
+
+### From 0.0.3
+
+The version constraint `^0.0.3` does not allow `0.0.4`, so update it to
+`^0.0.4`. The API is unchanged.
+
+- Unrounded results (no `fractionDigits`) are now the `double` nearest to the
+  exact answer, so some change in their last digits:
+  `removeGST(amount: 112, gstRate: 12).baseAmount` is now `100.0` instead of
+  `99.99999999999999`. Only code that compares unrounded results with `==`
+  against values copied from 0.0.3 is affected.
+- Rounded results (`fractionDigits` set) are unchanged.
+- When the rate, not the amount, makes the total too large to round exactly,
+  the `ArgumentError` now names `gstRate` instead of `amount`.
 
 ### From 0.0.2
 

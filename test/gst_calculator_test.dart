@@ -1,5 +1,43 @@
+import 'dart:math';
+
 import 'package:gst_calculator/gst_calculator.dart';
 import 'package:test/test.dart';
+
+/// [units] * 10^-[scale], parsed from its exact decimal digits.
+double decimal(int units, int scale) {
+  final digits = units.abs().toString().padLeft(scale + 1, '0');
+  final point = digits.length - scale;
+  return double.parse('${units < 0 ? '-' : ''}${digits.substring(0, point)}'
+      '.${digits.substring(point)}');
+}
+
+/// The shortest decimal form of [v] as an exact fraction [numerator,
+/// denominator], parsed independently of the package.
+List<BigInt> fraction(double v) {
+  final m = RegExp(r'^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$')
+      .firstMatch(v.toString())!;
+  final fractionDigits = m[3] ?? '';
+  final exponent = int.parse(m[4] ?? '0') - fractionDigits.length;
+  final digits = BigInt.parse('${m[1]}${m[2]}$fractionDigits');
+  return exponent >= 0
+      ? [digits * BigInt.from(10).pow(exponent), BigInt.one]
+      : [digits, BigInt.from(10).pow(-exponent)];
+}
+
+/// The double nearest to [n] / [d] (with [d] positive), found a different
+/// way from the package: 40 significant decimal digits plus a sticky digit
+/// for any remainder, then [double.parse].
+double nearestByDecimal(BigInt n, BigInt d) {
+  if (n == BigInt.zero) return 0.0;
+  final m = n.abs();
+  final k = 40 - (m.toString().length - d.toString().length);
+  final scaled = k >= 0 ? m * BigInt.from(10).pow(k) : m;
+  final divisor = k >= 0 ? d : d * BigInt.from(10).pow(-k);
+  final q = scaled ~/ divisor;
+  final sticky = scaled.remainder(divisor) == BigInt.zero ? '' : '1';
+  final v = double.parse('$q${sticky}e${-(k + sticky.length)}');
+  return n.isNegative ? -v : v;
+}
 
 void main() {
   group('GstCalculator Tests', () {
@@ -169,6 +207,20 @@ void main() {
           expect(v.isNegative, isFalse, reason: '$r');
         }
       }
+
+      // Unrounded taxes too small for a double underflow to 0.0, not -0.0.
+      for (final r in [
+        GstCalculator.addGST(amount: -5e-324, gstRate: 18),
+        GstCalculator.addGST(amount: -5e-324, gstRate: 18, isInterState: true),
+        GstCalculator.removeGST(amount: -5e-324, gstRate: 18),
+        GstCalculator.removeGST(amount: -5e-324, gstRate: 1e-300),
+      ]) {
+        expect(r.baseAmount, lessThan(0), reason: '$r');
+        for (final v in [r.cgst, r.sgst, r.igst]) {
+          expect(v, 0);
+          expect(v.isNegative, isFalse, reason: '$r');
+        }
+      }
     });
   });
 
@@ -223,7 +275,16 @@ void main() {
       expect(
         () =>
             GstCalculator.addGST(amount: 1e14, gstRate: 18, fractionDigits: 2),
-        throwsArgumentError,
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'amount')),
+      );
+      expect(
+        () => GstCalculator.addGST(amount: 1e14, gstRate: 0, fractionDigits: 2),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'amount')),
+      );
+      expect(
+        () => GstCalculator.removeGST(
+            amount: 1e14, gstRate: 18, fractionDigits: 2),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'amount')),
       );
       // Unrounded calculations have no such limit.
       expect(GstCalculator.addGST(amount: 1e14, gstRate: 18).total, 1.18e14);
@@ -242,21 +303,74 @@ void main() {
         ),
         throwsArgumentError,
       );
+      // Still throws when only the total, not the tax, overflows.
+      for (final amount in [1.6e308, -1.6e308]) {
+        expect(
+          () => GstCalculator.addGST(amount: amount, gstRate: 18),
+          throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'amount')),
+        );
+      }
+      // removeGST never grows the amount, so it has no such limit.
+      final removed = GstCalculator.removeGST(amount: 1.7e308, gstRate: 18);
+      expect(removed.total, 1.7e308);
+      expect(removed.baseAmount, closeTo(1.7e308 / 1.18, 1e294));
+    });
+
+    test('GST-02: a rate that makes the total too large is blamed', () {
+      Matcher blames(String name) => throwsA(isA<ArgumentError>()
+          .having((e) => e.name, 'name', name)
+          .having((e) => e.message, 'message', contains('total including')));
+      expect(
+        () => GstCalculator.addGST(amount: 1, gstRate: 1e20, fractionDigits: 2),
+        blames('gstRate'),
+      );
+      expect(
+        () => GstCalculator.removeGST(
+            amount: 1, gstRate: 1e20, fractionDigits: 2),
+        blames('gstRate'),
+      );
+      // ₹8 × 10¹³ fits in paise, but not once 18% is added.
+      expect(
+        () =>
+            GstCalculator.addGST(amount: 8e13, gstRate: 18, fractionDigits: 2),
+        blames('gstRate'),
+      );
+      expect(
+        () => GstCalculator.addGST(
+            amount: -1, gstRate: 1e20, isInterState: true, fractionDigits: 0),
+        throwsA(isA<ArgumentError>()
+            .having((e) => e.name, 'name', 'gstRate')
+            .having((e) => e.invalidValue, 'invalidValue', 1e20)),
+      );
+      // At the limit itself: (2^53 - 1) / 118 is about 7.63e13.
+      expect(
+        GstCalculator.addGST(amount: 7.6e13, gstRate: 18, fractionDigits: 2)
+            .total,
+        8.968e13,
+      );
     });
   });
 
   group('fractionDigits rounding', () {
-    test('removes floating point noise', () {
-      final unrounded = GstCalculator.addGST(amount: 0.1, gstRate: 18);
-      expect(unrounded.total, isNot(0.118));
+    test('rounds fractions of a minor unit', () {
+      // Unrounded CGST is 0.009, less than a paisa.
+      expect(GstCalculator.addGST(amount: 0.1, gstRate: 18).cgst, 0.009);
 
-      final result = GstCalculator.addGST(
+      final paise = GstCalculator.addGST(
+        amount: 0.1,
+        gstRate: 18,
+        fractionDigits: 2,
+      );
+      expect(paise.cgst, 0.01);
+      expect(paise.total, 0.12);
+
+      final thousandths = GstCalculator.addGST(
         amount: 0.1,
         gstRate: 18,
         fractionDigits: 3,
       );
-      expect(result.cgst, 0.009);
-      expect(result.total, 0.118);
+      expect(thousandths.cgst, 0.009);
+      expect(thousandths.total, 0.118);
     });
 
     test('rounds CGST and SGST individually so they are always equal', () {
@@ -537,9 +651,190 @@ void main() {
       );
     });
 
-    test('unrounded results are unchanged when fractionDigits is null', () {
+    test('results are not rounded to minor units when fractionDigits is null',
+        () {
       final result = GstCalculator.addGST(amount: 99.99, gstRate: 5);
-      expect(result.cgst, 99.99 * 5 / 100 / 2);
+      expect(result.cgst, 2.49975);
+    });
+  });
+
+  group('unrounded results are the nearest double (GST-01)', () {
+    test('reported examples are exact', () {
+      final removed = GstCalculator.removeGST(amount: 112, gstRate: 12);
+      expect(removed.baseAmount, 100.0); // 0.0.3: 99.99999999999999
+      expect(removed.cgst, 6.0); // 0.0.3: 6.000000000000007
+      expect(removed.sgst, 6.0);
+      expect(removed.gstAmount, 12.0);
+      expect(
+        GstCalculator.removeGST(amount: 36.09, gstRate: 0.25).baseAmount,
+        36.0, // 0.0.3: 36.00000000000001
+      );
+      expect(
+        GstCalculator.addGST(amount: 0.1, gstRate: 18).total,
+        0.118, // 0.0.3: 0.11800000000000001
+      );
+      expect(
+        GstCalculator.addGST(amount: 0.07, gstRate: 0.25, isInterState: true)
+            .igst,
+        0.000175, // 0.0.3: 0.00017500000000000003
+      );
+    });
+
+    test('removeGST of round totals gives round results', () {
+      final intra = GstCalculator.removeGST(amount: 1180, gstRate: 18);
+      expect(intra.baseAmount, 1000.0);
+      expect(intra.cgst, 90.0);
+      expect(intra.sgst, 90.0);
+
+      final inter = GstCalculator.removeGST(
+        amount: 1180,
+        gstRate: 18,
+        isInterState: true,
+      );
+      expect(inter.baseAmount, 1000.0);
+      expect(inter.igst, 180.0);
+
+      expect(GstCalculator.removeGST(amount: -112, gstRate: 12).cgst, -6.0);
+    });
+
+    test('addGST tax for every paisa up to ₹2,000 is the nearest double', () {
+      for (final bp in const [25, 300, 500, 1800, 4000]) {
+        for (var p = 1; p <= 200000; p++) {
+          final igst = GstCalculator.addGST(
+            amount: p / 100,
+            gstRate: bp / 100,
+            isInterState: true,
+          ).igst;
+          // Exact tax: p paise * bp basis points = p * bp / 10^6 rupees.
+          final expected = decimal(p * bp, 6);
+          if (igst != expected) {
+            fail('addGST(${p / 100}, ${bp / 100}%): IGST $igst, '
+                'expected $expected');
+          }
+        }
+      }
+    });
+
+    test('removeGST is exact whenever the exact answer is a short decimal', () {
+      var checked = 0;
+      for (final bp in const [25, 300, 500, 1200, 1800, 2800, 4000]) {
+        for (var p = 1; p <= 200000; p++) {
+          // base = (p / 100) * 100 / (100 + bp / 100) rupees, in millionths.
+          final scaled = p * 100000000;
+          if (scaled % (10000 + bp) != 0) continue;
+          final baseMicros = scaled ~/ (10000 + bp);
+          final r = GstCalculator.removeGST(amount: p / 100, gstRate: bp / 100);
+          final expectedBase = decimal(baseMicros, 6);
+          // Half the tax, in ten-millionths of a rupee.
+          final expectedHalf = decimal((p * 10000 - baseMicros) * 5, 7);
+          checked++;
+          if (r.baseAmount != expectedBase || r.cgst != expectedHalf) {
+            fail('removeGST(${p / 100}, ${bp / 100}%): $r, expected base '
+                '$expectedBase, CGST $expectedHalf');
+          }
+        }
+      }
+      expect(checked, greaterThan(10000));
+    });
+
+    test('matches an independent exact calculation for awkward inputs', () {
+      final random = Random(42);
+      double randomDecimal(int maxDigits, int minExponent, int maxExponent) {
+        final digits = StringBuffer('${1 + random.nextInt(9)}');
+        for (var i = random.nextInt(maxDigits); i > 0; i--) {
+          digits.write(random.nextInt(10));
+        }
+        final exponent =
+            minExponent + random.nextInt(maxExponent - minExponent + 1);
+        return double.parse('${digits}e$exponent');
+      }
+
+      final hundred = BigInt.from(100);
+      for (var i = 0; i < 3000; i++) {
+        final amount =
+            randomDecimal(17, -12, 15) * (random.nextBool() ? 1 : -1);
+        final rate = i.isEven
+            ? const [0.1, 0.25, 1.5, 3.0, 5.0, 18.0, 28.0, 40.0][i % 8]
+            : randomDecimal(12, -6, 3);
+        final a = fraction(amount), r = fraction(rate);
+        final taxNumerator = a[0] * r[0];
+        final addDenominator = a[1] * r[1] * hundred;
+        final removeDenominator = a[1] * (hundred * r[1] + r[0]);
+        final reason = 'amount $amount, rate $rate';
+
+        final added = GstCalculator.addGST(amount: amount, gstRate: rate);
+        final addedInter = GstCalculator.addGST(
+            amount: amount, gstRate: rate, isInterState: true);
+        expect(
+          added.total,
+          nearestByDecimal(a[0] * (hundred * r[1] + r[0]), addDenominator),
+          reason: reason,
+        );
+        expect(
+          added.cgst,
+          nearestByDecimal(taxNumerator, addDenominator * BigInt.two),
+          reason: reason,
+        );
+        expect(addedInter.igst, nearestByDecimal(taxNumerator, addDenominator),
+            reason: reason);
+        // Halving is exact, so CGST + SGST is also the nearest double.
+        expect(added.gstAmount, addedInter.igst, reason: reason);
+
+        final removed = GstCalculator.removeGST(amount: amount, gstRate: rate);
+        final removedInter = GstCalculator.removeGST(
+            amount: amount, gstRate: rate, isInterState: true);
+        expect(
+          removed.baseAmount,
+          nearestByDecimal(a[0] * hundred * r[1], removeDenominator),
+          reason: reason,
+        );
+        expect(
+          removed.cgst,
+          nearestByDecimal(taxNumerator, removeDenominator * BigInt.two),
+          reason: reason,
+        );
+        expect(
+          removedInter.igst,
+          nearestByDecimal(taxNumerator, removeDenominator),
+          reason: reason,
+        );
+        expect(removed.total, amount);
+      }
+    });
+
+    test('exact halfway cases round to the even double', () {
+      // Exact total 2^53 + 1, halfway between 2^53 and 2^53 + 2.
+      expect(
+        GstCalculator.addGST(amount: 3002399751580331, gstRate: 200).total,
+        9007199254740992,
+      );
+      // Exact total 2^53 + 3, halfway between 2^53 + 2 and 2^53 + 4.
+      expect(
+        GstCalculator.addGST(amount: 1801439850948199, gstRate: 400).total,
+        9007199254740996,
+      );
+    });
+
+    test('tiny and huge values', () {
+      // 18% of the smallest double rounds to zero; the total rounds back to
+      // the amount.
+      final tiny = GstCalculator.addGST(amount: 5e-324, gstRate: 18);
+      expect(tiny.cgst, 0.0);
+      expect(tiny.total, 5e-324);
+      expect(
+        GstCalculator.addGST(amount: 1e-320, gstRate: 50, isInterState: true)
+            .igst,
+        5e-321,
+      );
+      // Intermediate products far beyond the double range are fine.
+      expect(
+        GstCalculator.addGST(amount: 1e300, gstRate: 1e10).total,
+        1.00000001e308,
+      );
+      expect(
+        GstCalculator.removeGST(amount: 1e300, gstRate: 1e300).baseAmount,
+        1e2,
+      );
     });
   });
 
